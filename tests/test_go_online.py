@@ -104,6 +104,14 @@ class TestDatabaseAddress:
         assert "Reset database password" in problem
         assert password not in problem
 
+    @pytest.mark.parametrize("password", ["Secret123", "p@ss/w#rd ?", "פסווורד", "50%[off]"])
+    def test_the_password_is_filled_in_the_address_way(self, password):
+        """Typed on its own, so nothing in it can break the address."""
+        url = go_online.with_password(SESSION_POOLER.replace("Secret123", "[YOUR-PASSWORD]"), password)
+        assert go_online.database_url_problem(url) is None
+        from sqlalchemy.engine import make_url
+        assert make_url(url).password == password  # as the server will read it
+
     def test_the_transaction_pooler_becomes_the_session_pooler(self):
         assert go_online.session_pooler(SESSION_POOLER.replace(":5432/", ":6543/")) == SESSION_POOLER
 
@@ -145,10 +153,12 @@ class TestPages:
 
     @pytest.mark.parametrize("url", [
         SESSION_POOLER,
+        SESSION_POOLER.replace("Secret123", "[YOUR-PASSWORD]"),
         "postgresql://postgres:Secret123@db.abcdef.supabase.co:5432/postgres",
     ])
     def test_the_supabase_project_from_its_address(self, url):
         assert go_online.supabase_page(url) == "https://supabase.com/dashboard/project/abcdef"
+        assert go_online.password_page(url) == "https://supabase.com/dashboard/project/abcdef/database/settings"
 
     @pytest.mark.parametrize("url", [
         "", "not an address",
@@ -466,6 +476,18 @@ class TestGathering:
         values, _ = self.gather()
         assert values["DATABASE_URL"] == SESSION_POOLER  # moved to the Session pooler
         assert mac.opened[0] == "https://supabase.com/dashboard/projects"
+
+    def test_the_database_password_is_typed_on_its_own(self, mac):
+        """Supabase's address is pasted as copied; nothing has to be edited by hand."""
+        mac.env.write_text(ENV.replace(f"# DATABASE_URL (previous): {SESSION_POOLER}\n", ""))
+        self.typical(mac)
+        self.answer(mac, **{"Paste the address": [SESSION_POOLER.replace("Secret123", "[YOUR-PASSWORD]")],
+                            "Database password": ["", "p@ss/w#rd ?"]})
+        values, _ = self.gather()
+        assert values["DATABASE_URL"] == SESSION_POOLER.replace("Secret123", "p%40ss%2Fw%23rd%20%3F")
+        assert mac.summarized == values["DATABASE_URL"]
+        assert mac.opened[:2] == ["https://supabase.com/dashboard/projects",
+                                  "https://supabase.com/dashboard/project/abcdef/database/settings"]
 
     def test_an_address_supabase_refuses_is_asked_for_again(self, mac, monkeypatch):
         good = SESSION_POOLER.replace("Secret123", "NewSecret456")

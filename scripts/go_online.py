@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
@@ -53,6 +53,8 @@ ASKED = [
     "BUSINESS_ID", "CLINIC_START_PASSWORD",
 ]
 MIN_OWNER_PASSWORD = 10
+# Where Supabase's copied address wants the database password.
+PLACEHOLDER = "[YOUR-PASSWORD]"
 # A first deploy installs everything, so it takes a few minutes.
 WAIT_MINUTES = 15
 MARK = {True: "✓", False: "✗", None: "!"}
@@ -142,21 +144,37 @@ def server_address(address: str, allow_http: bool = False) -> str | None:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def supabase_page(url: str) -> str:
-    """The Supabase project's page, from its database address; else the list of projects."""
+def with_password(url: str, password: str) -> str:
+    """Supabase's copied address with the password in place of [YOUR-PASSWORD], written the address way."""
+    return url.strip().replace(PLACEHOLDER, quote(password, safe=""))
+
+
+def supabase_project(url: str) -> str | None:
+    """The Supabase project's id, from its database address."""
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(url.strip().replace(PLACEHOLDER, "x"))
         user, host = parts.username or "", parts.hostname or ""
     except ValueError:
-        user = host = ""
+        return None
     ref = ""
     if user.startswith("postgres.") and host.endswith(".supabase.com"):
         ref = user.removeprefix("postgres.")
     elif host.startswith("db.") and host.endswith(".supabase.co"):
         ref = host.removeprefix("db.").removesuffix(".supabase.co")
-    if re.fullmatch(r"[a-z0-9]+", ref):
-        return f"https://supabase.com/dashboard/project/{ref}"
-    return "https://supabase.com/dashboard/projects"
+    return ref if re.fullmatch(r"[a-z0-9]+", ref) else None
+
+
+def supabase_page(url: str) -> str:
+    """The Supabase project's page, from its database address; else the list of projects."""
+    ref = supabase_project(url)
+    return f"https://supabase.com/dashboard/project/{ref}" if ref else "https://supabase.com/dashboard/projects"
+
+
+def password_page(url: str) -> str:
+    """Where Supabase resets the database password: Database → Settings."""
+    ref = supabase_project(url)
+    return (f"https://supabase.com/dashboard/project/{ref}/database/settings" if ref
+            else "https://supabase.com/dashboard/projects")
 
 
 def meta_page(app_id: str | None) -> str:
@@ -385,11 +403,25 @@ def github_repo() -> str | None:
 
 # --- 1. the values ------------------------------------------------------------------
 
+def fill_in_password(url: str, show_page: bool) -> str:
+    """Supabase's copied address, completed with the database password typed here."""
+    print("    Now your database password: it goes where the address says [YOUR-PASSWORD].")
+    if show_page:
+        print("    Forgotten? On the page that opens: Reset database password → Generate a")
+        print("    password → copy it → Reset password. Then paste it here.")
+        open_page(password_page(url))
+    while True:
+        password = hidden("Database password")
+        if password:
+            return with_password(url, password)
+        say(False, "Nothing was typed.")
+
+
 def choose_database() -> str:
     kept = migrate_supabase.find_supabase_url() or ""
     if kept:
         print(f"    Found in .env: {migrate_supabase.mask(kept)}")
-    url, retry, opened = kept, kept, False
+    url, retry, opened, password_shown = kept, kept, False, False
     while True:
         if not url:
             if not opened:
@@ -397,13 +429,16 @@ def choose_database() -> str:
                 opened = True
             if retry:
                 print("    If the project shows Paused, press Restore, wait a minute, then press Enter")
-                print("    to try again. Otherwise: Connect → Session pooler → copy the address,")
-                print("    with your database password where it says [YOUR-PASSWORD].")
+                print("    to try again. Or paste the address again: your project → Connect →")
+                print("    Session pooler → copy.")
                 url = hidden("Paste another address, or press Enter to try again") or retry
             else:
-                print("    Connect → Session pooler → copy the address, with your database")
-                print("    password where it says [YOUR-PASSWORD].")
+                print("    Click your project (Paused? Press Restore, and wait for it). Then Connect")
+                print("    → Session pooler → copy the address.")
                 url = hidden("Paste the address")
+        if PLACEHOLDER in url:
+            url = fill_in_password(url, show_page=not password_shown)
+            password_shown = True
         fixed = session_pooler(url)
         if fixed != url.strip():
             say(None, "That is the Transaction pooler. Using the Session pooler: the same address, port 5432.")
